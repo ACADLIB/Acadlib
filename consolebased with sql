@@ -1,0 +1,2149 @@
+package com.mycompany.librarysystemm;
+
+import java.util.*;
+import java.sql.*;
+import java.time.*;
+import java.time.format.*;
+import java.util.Locale;
+
+public class LibrarySystemm {
+
+    static final Scanner scanner = new Scanner(System.in);
+
+    static final ArrayList<User> users = new ArrayList<>();
+    static final ArrayList<Book> books = new ArrayList<>();
+    static final ArrayList<Reservation> reservations = new ArrayList<>();
+    static final ArrayList<Bookmark> bookmarks = new ArrayList<>();
+    static final ArrayList<Message> messages = new ArrayList<>();
+    static final ArrayList<Notification> notifications = new ArrayList<>();
+
+    static final String[] libraryCards = {
+        "LIB-2026-00000-MN-0",
+        "LIB-2026-11111-MN-0",
+        "LIB-2026-22222-MN-0"
+    };
+
+    static final String DB_URL =
+        "jdbc:mysql://localhost:3306/acadlib_db?useSSL=false&serverTimezone=Asia/Manila";
+
+    static final String DB_USER =
+        System.getenv().getOrDefault("ACADLIB_DB_USER", "root");
+
+    static final String DB_PASSWORD =
+        System.getenv().getOrDefault("ACADLIB_DB_PASSWORD", "");
+
+    static User currentUser;
+
+    public static void main(String[] args) {
+        try {
+            Class.forName("com.mysql.cj.jdbc.Driver");
+
+            try (Connection con = connect()) {
+                System.out.println("Connected to AcadLib database.");
+            }
+
+            refreshAllData();
+            firstMenu();
+
+        } catch (Exception e) {
+            System.out.println("Database connection error: " + e.getMessage());
+        }
+
+        System.out.println("\nThank you for using AcadLib!");
+    }
+
+    static Connection connect() throws SQLException {
+        return DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD);
+    }
+
+    // =====================================================
+    // DATA CLASSES
+    // =====================================================
+
+    static class User {
+        int databaseId;
+        String category, name, idNumber, programYear, email, password;
+        int age;
+
+        User(String category, String name, String idNumber, int age,
+             String programYear, String email, String password) {
+            this.category = category;
+            this.name = name;
+            this.idNumber = idNumber;
+            this.age = age;
+            this.programYear = programYear;
+            this.email = email;
+            this.password = password;
+        }
+    }
+
+    static class Book {
+        int id;
+        String isbn, title, category, type, author;
+        boolean available;
+
+        Book(int id, String isbn, String title, String category,
+             String type, String author, boolean available) {
+            this.id = id;
+            this.isbn = isbn;
+            this.title = title;
+            this.category = category;
+            this.type = type;
+            this.author = author;
+            this.available = available;
+        }
+    }
+
+    static class Reservation {
+        int databaseId;
+        int transactionId;
+        Book book;
+        User borrower;
+        String date, time, status;
+
+        Reservation(Book book, User borrower, String date,
+                    String time, String status) {
+            this.book = book;
+            this.borrower = borrower;
+            this.date = date;
+            this.time = time;
+            this.status = status;
+        }
+    }
+
+    static class Bookmark {
+        Book book;
+        User owner;
+
+        Bookmark(Book book, User owner) {
+            this.book = book;
+            this.owner = owner;
+        }
+    }
+
+    static class Message {
+        int databaseId;
+        User sender, receiver;
+        String content, dateTime;
+        boolean read;
+
+        Message(User sender, User receiver, String content,
+                String dateTime, boolean read) {
+            this.sender = sender;
+            this.receiver = receiver;
+            this.content = content;
+            this.dateTime = dateTime;
+            this.read = read;
+        }
+    }
+
+    static class Notification {
+        int databaseId;
+        User recipient;
+        String content, dateTime;
+        boolean read;
+
+        Notification(User recipient, String content,
+                     String dateTime, boolean read) {
+            this.recipient = recipient;
+            this.content = content;
+            this.dateTime = dateTime;
+            this.read = read;
+        }
+    }
+
+    // =====================================================
+    // FIND METHODS
+    // =====================================================
+
+    static User findUserByDatabaseId(int id) {
+        for (User u : users) {
+            if (u.databaseId == id) return u;
+        }
+        return null;
+    }
+
+    static User findUserByStudentId(String id) {
+        for (User u : users) {
+            if (u.idNumber != null && u.idNumber.equalsIgnoreCase(id)) {
+                return u;
+            }
+        }
+        return null;
+    }
+
+    static Book findBook(int id) {
+        for (Book b : books) {
+            if (b.id == id) return b;
+        }
+        return null;
+    }
+
+    // =====================================================
+    // LOAD DATABASE DATA
+    // =====================================================
+
+    static void refreshAllData() throws SQLException {
+        initializeUsers();
+        initializeBooks();
+        loadReservations();
+        loadBookmarks();
+        loadMessages();
+        loadNotifications();
+    }
+
+    static void refreshData() {
+        int currentId = currentUser == null ? -1 : currentUser.databaseId;
+
+        try {
+            refreshAllData();
+
+            if (currentId != -1) {
+                currentUser = findUserByDatabaseId(currentId);
+            }
+
+        } catch (SQLException e) {
+            System.out.println("Unable to refresh data: " + e.getMessage());
+        }
+    }
+
+    static void initializeUsers() throws SQLException {
+        users.clear();
+
+        String sql = """
+            SELECT user_id, student_id, first_name, last_name,
+                   age, program_year, email, password, role
+            FROM users
+            ORDER BY user_id
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+
+            while (rs.next()) {
+                String first = rs.getString("first_name");
+                String last = rs.getString("last_name");
+
+                User u = new User(
+                    rs.getString("role").toLowerCase(Locale.ROOT),
+                    ((first == null ? "" : first) + " "
+                        + (last == null ? "" : last)).trim(),
+                    rs.getString("student_id"),
+                    rs.getInt("age"),
+                    rs.getString("program_year"),
+                    rs.getString("email"),
+                    rs.getString("password")
+                );
+
+                u.databaseId = rs.getInt("user_id");
+                users.add(u);
+            }
+        }
+    }
+
+    static void initializeBooks() throws SQLException {
+        books.clear();
+
+        String sql = """
+            SELECT book_id, isbn, title, category, book_type,
+                   author, available_quantity
+            FROM books
+            ORDER BY book_id
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+
+            while (rs.next()) {
+                Book b = new Book(
+                    rs.getInt("book_id"),
+                    rs.getString("isbn"),
+                    rs.getString("title"),
+                    safe(rs.getString("category")),
+                    safe(rs.getString("book_type")),
+                    safe(rs.getString("author")),
+                    rs.getInt("available_quantity") > 0
+                );
+
+                books.add(b);
+            }
+        }
+    }
+
+    static void loadReservations() throws SQLException {
+        reservations.clear();
+
+        String sql = """
+            SELECT reservation_id, user_id, book_id,
+                   DATE(reservation_date) AS reservation_day,
+                   reservation_time, status
+            FROM reservations
+            ORDER BY reservation_id
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+
+            while (rs.next()) {
+                User u = findUserByDatabaseId(rs.getInt("user_id"));
+                Book b = findBook(rs.getInt("book_id"));
+
+                if (u == null || b == null) continue;
+
+                Time reservationTime = rs.getTime("reservation_time");
+
+                Reservation r = new Reservation(
+                    b,
+                    u,
+                    String.valueOf(rs.getDate("reservation_day")),
+                    reservationTime == null ? "" : reservationTime.toString(),
+                    rs.getString("status")
+                );
+
+                r.databaseId = rs.getInt("reservation_id");
+
+                // Restore the transaction ID if the reservation has
+                // an active or completed borrowing transaction.
+                r.transactionId = findTransactionId(u.databaseId, b.id);
+
+                reservations.add(r);
+            }
+        }
+    }
+
+    static int findTransactionId(int userId, int bookId) {
+        String sql = """
+            SELECT transaction_id
+            FROM transactions
+            WHERE user_id = ? AND book_id = ?
+            ORDER BY transaction_id DESC
+            LIMIT 1
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, userId);
+            ps.setInt(2, bookId);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getInt("transaction_id");
+            }
+
+        } catch (SQLException e) {
+            System.out.println("Unable to find transaction: " + e.getMessage());
+        }
+
+        return 0;
+    }
+
+    static void loadBookmarks() throws SQLException {
+        bookmarks.clear();
+
+        String sql = "SELECT user_id, book_id FROM bookmarks";
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+
+            while (rs.next()) {
+                User u = findUserByDatabaseId(rs.getInt("user_id"));
+                Book b = findBook(rs.getInt("book_id"));
+
+                if (u != null && b != null) {
+                    bookmarks.add(new Bookmark(b, u));
+                }
+            }
+        }
+    }
+
+    static void loadMessages() throws SQLException {
+        messages.clear();
+
+        String sql = """
+            SELECT message_id, sender_id, receiver_id,
+                   message, sent_at, is_read
+            FROM messages
+            ORDER BY sent_at
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+
+            while (rs.next()) {
+                User sender = findUserByDatabaseId(rs.getInt("sender_id"));
+                User receiver = findUserByDatabaseId(rs.getInt("receiver_id"));
+
+                if (sender == null || receiver == null) continue;
+
+                Message m = new Message(
+                    sender,
+                    receiver,
+                    rs.getString("message"),
+                    String.valueOf(rs.getTimestamp("sent_at")),
+                    rs.getBoolean("is_read")
+                );
+
+                m.databaseId = rs.getInt("message_id");
+                messages.add(m);
+            }
+        }
+    }
+
+    static void loadNotifications() throws SQLException {
+        notifications.clear();
+
+        String sql = """
+            SELECT notification_id, user_id, notification,
+                   created_at, is_read
+            FROM notifications
+            ORDER BY created_at
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+
+            while (rs.next()) {
+                User recipient = findUserByDatabaseId(rs.getInt("user_id"));
+
+                if (recipient == null) continue;
+
+                Notification n = new Notification(
+                    recipient,
+                    rs.getString("notification"),
+                    String.valueOf(rs.getTimestamp("created_at")),
+                    rs.getBoolean("is_read")
+                );
+
+                n.databaseId = rs.getInt("notification_id");
+                notifications.add(n);
+            }
+        }
+    }
+
+    static String safe(String value) {
+        return value == null ? "" : value;
+    }
+
+    // =====================================================
+    // FIRST MENU AND LOGIN
+    // =====================================================
+
+    static void firstMenu() {
+        while (true) {
+            System.out.println("\n========== ACADLIB LIBRARY SYSTEM ==========");
+            System.out.println("1. Sign In");
+            System.out.println("2. Register as Student");
+            System.out.println("0. Exit");
+
+            int choice = number("Enter your choice: ");
+
+            if (choice == 0) return;
+
+            if (choice == 1) {
+                if (login()) {
+                    refreshData();
+                    mainMenu();
+                }
+            } else if (choice == 2) {
+                register();
+            } else {
+                System.out.println("Invalid choice.");
+            }
+        }
+    }
+
+    static boolean login() {
+        for (int attempts = 3; attempts > 0; attempts--) {
+            System.out.println("\n--------------- SIGN IN ---------------");
+
+            String email = required("Email: ");
+            String password = required("Password: ");
+            String type = required("Account Type (student/admin): ")
+                .toLowerCase(Locale.ROOT);
+
+            String sql = """
+                SELECT user_id, student_id, first_name, last_name,
+                       age, program_year, email, password, role
+                FROM users
+                WHERE email = ? AND password = ?
+                  AND LOWER(role) = ?
+                LIMIT 1
+                """;
+
+            try (Connection con = connect();
+                 PreparedStatement ps = con.prepareStatement(sql)) {
+
+                ps.setString(1, email);
+                ps.setString(2, password);
+                ps.setString(3, type);
+
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        currentUser = new User(
+                            rs.getString("role").toLowerCase(Locale.ROOT),
+                            (safe(rs.getString("first_name")) + " "
+                                + safe(rs.getString("last_name"))).trim(),
+                            rs.getString("student_id"),
+                            rs.getInt("age"),
+                            rs.getString("program_year"),
+                            rs.getString("email"),
+                            rs.getString("password")
+                        );
+
+                        currentUser.databaseId = rs.getInt("user_id");
+
+                        System.out.println("\nLogin successful. Welcome, "
+                            + currentUser.name + "!");
+                        return true;
+                    }
+                }
+
+            } catch (SQLException e) {
+                System.out.println("Login error: " + e.getMessage());
+                return false;
+            }
+
+            System.out.println("Incorrect email, password, or account type.");
+            System.out.println("Attempts left: " + (attempts - 1));
+        }
+
+        System.out.println("Access denied.");
+        return false;
+    }
+
+    // =====================================================
+    // REGISTRATION
+    // =====================================================
+
+    static void register() {
+        System.out.println("\n--------------- STUDENT REGISTRATION ---------------");
+
+        String name = required("Name: ");
+        String id = required("ID Number: ");
+
+        while (idExists(id)) {
+            System.out.println("ID already registered.");
+            id = required("ID Number: ");
+        }
+
+        int age = number("Age: ");
+
+        while (age < 1 || age > 100) {
+            System.out.println("Enter a valid age.");
+            age = number("Age: ");
+        }
+
+        String program = required("Program and year: ");
+        String email = required("Email: ");
+
+        while (!email.contains("@") || emailExists(email)) {
+            System.out.println("Email is invalid or already registered.");
+            email = required("Email: ");
+        }
+
+        String password = required("Password: ");
+        String[] parts = name.trim().split("\\s+", 2);
+
+        String sql = """
+            INSERT INTO users
+            (student_id, first_name, last_name, email, age,
+             program_year, username, password, role)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'STUDENT')
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setString(1, id);
+            ps.setString(2, parts[0]);
+            ps.setString(3, parts.length > 1 ? parts[1] : "");
+            ps.setString(4, email);
+            ps.setInt(5, age);
+            ps.setString(6, program);
+            ps.setString(7, email);
+            ps.setString(8, password);
+
+            ps.executeUpdate();
+
+            initializeUsers();
+
+            System.out.println("Registration successful. You may now sign in.");
+
+        } catch (SQLException e) {
+            System.out.println("Registration failed: " + e.getMessage());
+        }
+    }
+
+    static boolean emailExists(String email) {
+        String sql = "SELECT 1 FROM users WHERE email = ? LIMIT 1";
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setString(1, email);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    static boolean idExists(String id) {
+        String sql = "SELECT 1 FROM users WHERE student_id = ? LIMIT 1";
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setString(1, id);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    // =====================================================
+    // MAIN MENUS
+    // =====================================================
+
+    static void mainMenu() {
+        if (currentUser == null) return;
+
+        if (currentUser.category.equalsIgnoreCase("admin")) {
+            adminMenu();
+        } else {
+            studentMenu();
+        }
+    }
+
+    static void adminMenu() {
+        while (currentUser != null) {
+            menuHeader();
+
+            System.out.println("1. Manage Reservations");
+            System.out.println("2. Manage Contents");
+            System.out.println("3. Messages");
+            System.out.println("4. Notifications");
+            System.out.println("5. Account Details");
+            System.out.println("6. Add Admin Account");
+            System.out.println("7. Log Out");
+
+            switch (number("Enter your choice: ")) {
+                case 1: manageReservations(); break;
+                case 2: manageCategories(); break;
+                case 3: messagesMenu(); break;
+                case 4: notificationsMenu(); break;
+                case 5: accountDetails(); break;
+                case 6: addAdminAccount(); break;
+                case 7: logout(); break;
+                default: System.out.println("Invalid choice.");
+            }
+        }
+    }
+
+    static void studentMenu() {
+        while (currentUser != null) {
+            menuHeader();
+
+            System.out.println("1. Library Guidelines");
+            System.out.println("2. Repository");
+            System.out.println("3. Transactions");
+            System.out.println("4. Bookmarks");
+            System.out.println("5. Virtual Library Card");
+            System.out.println("6. Messages");
+            System.out.println("7. Notifications");
+            System.out.println("8. Account Details");
+            System.out.println("9. Log Out");
+
+            switch (number("Enter your choice: ")) {
+                case 1: libraryGuidelines(); break;
+                case 2: categories(); break;
+                case 3: transactions(); break;
+                case 4: showBookmarks(); break;
+                case 5: showLibraryCard(); break;
+                case 6: messagesMenu(); break;
+                case 7: notificationsMenu(); break;
+                case 8: accountDetails(); break;
+                case 9: logout(); break;
+                default: System.out.println("Invalid choice.");
+            }
+        }
+    }
+
+    static void menuHeader() {
+        refreshData();
+
+        System.out.println("\n========== ACADLIB - "
+            + currentUser.category.toUpperCase(Locale.ROOT) + " ==========");
+
+        System.out.println("Welcome, " + currentUser.name);
+        System.out.println("Unread messages: " + unreadMessages()
+            + " | Unread notifications: " + unreadNotifications());
+        System.out.println("------------------------------------------");
+    }
+
+    static void logout() {
+        System.out.println("Logging out...");
+        currentUser = null;
+    }
+
+    // =====================================================
+    // ACCOUNT DETAILS AND ADMIN ACCOUNT
+    // =====================================================
+
+    static void accountDetails() {
+        refreshData();
+
+        System.out.println("\n--------------- MY ACCOUNT ---------------");
+        System.out.println("Name: " + currentUser.name);
+        System.out.println("Type: " + currentUser.category);
+        System.out.println("ID: " + currentUser.idNumber);
+        System.out.println("Age: " + currentUser.age);
+        System.out.println("Program/Year: " + currentUser.programYear);
+        System.out.println("Email: " + currentUser.email);
+
+        if (!yesNo("Update account details? (Y/N): ")) return;
+
+        String name = required("New name: ");
+        int age = number("New age: ");
+        String program = required("New program/year: ");
+        String email = required("New email: ");
+
+        while ((!email.equalsIgnoreCase(currentUser.email)
+                && emailExists(email)) || !email.contains("@")) {
+            System.out.println("Invalid or duplicate email.");
+            email = required("New email: ");
+        }
+
+        String password = currentUser.password;
+
+        if (yesNo("Change password? (Y/N): ")) {
+            password = required("New password: ");
+        }
+
+        String[] parts = name.trim().split("\\s+", 2);
+
+        String sql = """
+            UPDATE users
+            SET first_name = ?, last_name = ?, age = ?,
+                program_year = ?, email = ?, username = ?, password = ?
+            WHERE user_id = ?
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setString(1, parts[0]);
+            ps.setString(2, parts.length > 1 ? parts[1] : "");
+            ps.setInt(3, age);
+            ps.setString(4, program);
+            ps.setString(5, email);
+            ps.setString(6, email);
+            ps.setString(7, password);
+            ps.setInt(8, currentUser.databaseId);
+
+            ps.executeUpdate();
+
+            int id = currentUser.databaseId;
+            initializeUsers();
+            currentUser = findUserByDatabaseId(id);
+
+            System.out.println("Account updated successfully.");
+
+        } catch (SQLException e) {
+            System.out.println("Account update failed: " + e.getMessage());
+        }
+    }
+
+    static void addAdminAccount() {
+        String name = required("Admin name: ");
+        String id = required("Admin ID: ");
+
+        while (idExists(id)) {
+            System.out.println("ID already exists.");
+            id = required("Admin ID: ");
+        }
+
+        int age = number("Age: ");
+        String email = required("Email: ");
+
+        while (emailExists(email) || !email.contains("@")) {
+            System.out.println("Invalid or duplicate email.");
+            email = required("Email: ");
+        }
+
+        String password = required("Password: ");
+        String[] parts = name.trim().split("\\s+", 2);
+
+        String sql = """
+            INSERT INTO users
+            (student_id, first_name, last_name, age, program_year,
+             email, username, password, role)
+            VALUES (?, ?, ?, ?, 'Library Administration', ?, ?, ?, 'ADMIN')
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setString(1, id);
+            ps.setString(2, parts[0]);
+            ps.setString(3, parts.length > 1 ? parts[1] : "");
+            ps.setInt(4, age);
+            ps.setString(5, email);
+            ps.setString(6, email);
+            ps.setString(7, password);
+
+            ps.executeUpdate();
+            initializeUsers();
+
+            System.out.println("Admin account created.");
+
+        } catch (SQLException e) {
+            System.out.println("Unable to create admin: " + e.getMessage());
+        }
+    }
+
+    // =====================================================
+    // NOTIFICATIONS
+    // =====================================================
+
+    static void notifyUser(User recipient, String text) {
+        if (recipient == null) return;
+
+        String sql = """
+            INSERT INTO notifications (user_id, notification, is_read)
+            VALUES (?, ?, 0)
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, recipient.databaseId);
+            ps.setString(2, text);
+            ps.executeUpdate();
+
+            loadNotifications();
+
+        } catch (SQLException e) {
+            System.out.println("Notification error: " + e.getMessage());
+        }
+    }
+
+    static int unreadNotifications() {
+        int count = 0;
+
+        for (Notification n : notifications) {
+            if (n.recipient.databaseId == currentUser.databaseId && !n.read) {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    static void notificationsMenu() {
+        while (true) {
+            try {
+                loadNotifications();
+            } catch (SQLException e) {
+                System.out.println("Unable to load notifications: " + e.getMessage());
+                return;
+            }
+
+            System.out.println("\n--------------- NOTIFICATIONS ---------------");
+
+            boolean found = false;
+
+            for (Notification n : notifications) {
+                if (n.recipient.databaseId == currentUser.databaseId) {
+                    found = true;
+
+                    System.out.println((n.read ? "[READ] " : "[NEW] ")
+                        + n.dateTime + " - " + n.content);
+                }
+            }
+
+            if (!found) {
+                System.out.println("You have no notifications.");
+            }
+
+            System.out.println("\n1. Mark all as read");
+            System.out.println("0. Back");
+
+            int choice = number("Choose: ");
+
+            if (choice == 0) return;
+
+            if (choice == 1) {
+                String sql = """
+                    UPDATE notifications
+                    SET is_read = 1
+                    WHERE user_id = ?
+                    """;
+
+                try (Connection con = connect();
+                     PreparedStatement ps = con.prepareStatement(sql)) {
+
+                    ps.setInt(1, currentUser.databaseId);
+                    ps.executeUpdate();
+
+                    loadNotifications();
+                    System.out.println("Notifications marked as read.");
+
+                } catch (SQLException e) {
+                    System.out.println("Unable to update notifications: "
+                        + e.getMessage());
+                }
+
+            } else {
+                System.out.println("Invalid choice.");
+            }
+        }
+    }
+
+    // =====================================================
+    // MESSAGES
+    // =====================================================
+
+    static int unreadMessages() {
+        int count = 0;
+
+        for (Message m : messages) {
+            if (m.receiver.databaseId == currentUser.databaseId && !m.read) {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    static int unreadFrom(User sender) {
+        int count = 0;
+
+        for (Message m : messages) {
+            if (m.sender.databaseId == sender.databaseId
+                && m.receiver.databaseId == currentUser.databaseId
+                && !m.read) {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    static void messagesMenu() {
+        while (true) {
+            try {
+                loadMessages();
+                initializeUsers();
+            } catch (SQLException e) {
+                System.out.println("Unable to load conversations: " + e.getMessage());
+                return;
+            }
+
+            currentUser = findUserByDatabaseId(currentUser.databaseId);
+
+            System.out.println("\n--------------- CONVERSATIONS ---------------");
+
+            ArrayList<User> contacts = new ArrayList<>();
+            int index = 1;
+
+            for (User u : users) {
+                if (u.databaseId != currentUser.databaseId) {
+                    contacts.add(u);
+
+                    System.out.println(index++ + ". " + u.name
+                        + " (" + u.category + ")"
+                        + (unreadFrom(u) > 0
+                            ? " - " + unreadFrom(u) + " unread" : ""));
+                }
+            }
+
+            System.out.println("0. Back");
+
+            int choice = number("Open conversation: ");
+
+            if (choice == 0) return;
+
+            if (choice < 1 || choice > contacts.size()) {
+                System.out.println("Invalid selection.");
+                continue;
+            }
+
+            openConversation(contacts.get(choice - 1));
+        }
+    }
+
+    static void openConversation(User contact) {
+        while (true) {
+            try {
+                loadMessages();
+            } catch (SQLException e) {
+                System.out.println("Unable to refresh messages: " + e.getMessage());
+                return;
+            }
+
+            System.out.println("\n========== CHAT: " + contact.name + " ==========");
+
+            boolean found = false;
+
+            for (Message m : messages) {
+                boolean sameConversation =
+                    (m.sender.databaseId == currentUser.databaseId
+                        && m.receiver.databaseId == contact.databaseId)
+                    || (m.sender.databaseId == contact.databaseId
+                        && m.receiver.databaseId == currentUser.databaseId);
+
+                if (!sameConversation) continue;
+
+                found = true;
+
+                System.out.println("[" + m.dateTime + "] "
+                    + (m.sender.databaseId == currentUser.databaseId
+                        ? "You" : contact.name)
+                    + ": " + m.content);
+
+                if (m.receiver.databaseId == currentUser.databaseId && !m.read) {
+                    markMessageRead(m.databaseId);
+                }
+            }
+
+            if (!found) {
+                System.out.println("No messages yet. Start the conversation.");
+            }
+
+            System.out.println("\n1. Send Message");
+            System.out.println("0. Back to Conversations");
+
+            int choice = number("Choose: ");
+
+            if (choice == 0) return;
+
+            if (choice == 1) {
+                String messageText = required("Message: ");
+
+                String sql = """
+                    INSERT INTO messages
+                    (sender_id, receiver_id, message, is_read)
+                    VALUES (?, ?, ?, 0)
+                    """;
+
+                try (Connection con = connect();
+                     PreparedStatement ps = con.prepareStatement(sql)) {
+
+                    ps.setInt(1, currentUser.databaseId);
+                    ps.setInt(2, contact.databaseId);
+                    ps.setString(3, messageText);
+                    ps.executeUpdate();
+
+                    loadMessages();
+
+                    notifyUser(contact,
+                        "New message from " + currentUser.name + ".");
+
+                    System.out.println("Message sent.");
+
+                } catch (SQLException e) {
+                    System.out.println("Message failed: " + e.getMessage());
+                }
+
+            } else {
+                System.out.println("Invalid choice.");
+            }
+        }
+    }
+
+    static void markMessageRead(int messageId) {
+        String sql = "UPDATE messages SET is_read = 1 WHERE message_id = ?";
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, messageId);
+            ps.executeUpdate();
+
+        } catch (SQLException e) {
+            System.out.println("Unable to mark message as read: " + e.getMessage());
+        }
+    }
+
+    // =====================================================
+    // RESERVATION MANAGEMENT
+    // =====================================================
+
+    static void manageReservations() {
+        while (true) {
+            loadReservationsSafely();
+
+            System.out.println("\n--------------- MANAGE RESERVATIONS ---------------");
+
+            if (reservations.isEmpty()) {
+                System.out.println("No reservations yet.");
+                return;
+            }
+
+            for (int i = 0; i < reservations.size(); i++) {
+                Reservation r = reservations.get(i);
+
+                System.out.println("\nReservation #" + (i + 1)
+                    + " | " + r.status);
+
+                System.out.println("Student: " + r.borrower.name
+                    + " (" + r.borrower.idNumber + ")");
+
+                System.out.println("Book: " + r.book.title
+                    + " | ID: " + r.book.id);
+
+                System.out.println("Date/Time: " + r.date + " - " + r.time);
+            }
+
+            int n = number("\nReservation number to manage (0 to back): ");
+
+            if (n == 0) return;
+
+            if (n < 1 || n > reservations.size()) {
+                System.out.println("Invalid number.");
+                continue;
+            }
+
+            Reservation r = reservations.get(n - 1);
+
+            System.out.println("\n1. Accepted");
+            System.out.println("2. Borrowed");
+            System.out.println("3. To Return");
+            System.out.println("4. Returned");
+            System.out.println("5. Rejected");
+            System.out.println("0. Cancel");
+
+            int choice = number("Select status: ");
+
+            if (choice == 0) continue;
+
+            if (choice < 1 || choice > 5) {
+                System.out.println("Invalid status.");
+                continue;
+            }
+
+            if (choice == 2
+                && countBorrowed(r.borrower) >= 3
+                && !r.status.equalsIgnoreCase("Borrowed")
+                && !r.status.equalsIgnoreCase("To Return")) {
+
+                System.out.println("Student has reached the maximum of 3 borrowed books.");
+                continue;
+            }
+
+            if (choice == 2
+                && !r.status.equalsIgnoreCase("Borrowed")
+                && !r.status.equalsIgnoreCase("To Return")) {
+
+                if (!createTransaction(r)) continue;
+            }
+
+            if (choice == 4) {
+                returnTransaction(r.borrower.databaseId, r.book.id);
+            }
+
+            String[] statuses = {
+                "",
+                "Accepted",
+                "Borrowed",
+                "To Return",
+                "Returned",
+                "Rejected"
+            };
+
+            String newStatus = statuses[choice];
+
+            String sql = """
+                UPDATE reservations
+                SET status = ?
+                WHERE reservation_id = ?
+                """;
+
+            try (Connection con = connect();
+                 PreparedStatement ps = con.prepareStatement(sql)) {
+
+                ps.setString(1, newStatus);
+                ps.setInt(2, r.databaseId);
+                ps.executeUpdate();
+
+                r.status = newStatus;
+
+                updateAvailability(r.book.id);
+
+                notifyUser(r.borrower,
+                    "Your reservation for \"" + r.book.title
+                    + "\" is now " + newStatus + ".");
+
+                System.out.println("Status updated successfully.");
+
+            } catch (SQLException e) {
+                System.out.println("Unable to update reservation: " + e.getMessage());
+            }
+        }
+    }
+
+    static void loadReservationsSafely() {
+        try {
+            initializeUsers();
+            initializeBooks();
+            loadReservations();
+        } catch (SQLException e) {
+            System.out.println("Unable to refresh reservations: " + e.getMessage());
+        }
+    }
+
+    static void loadBooksSafely() {
+        try {
+            initializeBooks();
+        } catch (SQLException e) {
+            System.out.println("Unable to refresh books: " + e.getMessage());
+        }
+    }
+
+    // =====================================================
+    // BORROW AND RETURN TRANSACTIONS
+    // =====================================================
+
+    static boolean createTransaction(Reservation r) {
+        String updateBook = """
+            UPDATE books
+            SET available_quantity = available_quantity - 1
+            WHERE book_id = ? AND available_quantity > 0
+            """;
+
+        String insertTransaction = """
+            INSERT INTO transactions
+            (user_id, book_id, borrow_date, due_date, status)
+            VALUES (?, ?, CURDATE(),
+                    DATE_ADD(CURDATE(), INTERVAL 7 DAY), 'BORROWED')
+            """;
+
+        try (Connection con = connect()) {
+            con.setAutoCommit(false);
+
+            try {
+                try (PreparedStatement update = con.prepareStatement(updateBook)) {
+                    update.setInt(1, r.book.id);
+
+                    if (update.executeUpdate() == 0) {
+                        con.rollback();
+                        System.out.println("No available copies.");
+                        return false;
+                    }
+                }
+
+                try (PreparedStatement insert = con.prepareStatement(
+                        insertTransaction, Statement.RETURN_GENERATED_KEYS)) {
+
+                    insert.setInt(1, r.borrower.databaseId);
+                    insert.setInt(2, r.book.id);
+                    insert.executeUpdate();
+
+                    try (ResultSet keys = insert.getGeneratedKeys()) {
+                        if (keys.next()) {
+                            r.transactionId = keys.getInt(1);
+                        }
+                    }
+                }
+
+                con.commit();
+                return true;
+
+            } catch (SQLException e) {
+                con.rollback();
+                throw e;
+
+            } finally {
+                con.setAutoCommit(true);
+            }
+
+        } catch (SQLException e) {
+            System.out.println("Borrowing failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    static void returnTransaction(int userId, int bookId) {
+        String findSql = """
+            SELECT transaction_id
+            FROM transactions
+            WHERE user_id = ? AND book_id = ?
+              AND status IN ('BORROWED', 'OVERDUE')
+            ORDER BY transaction_id DESC
+            LIMIT 1
+            """;
+
+        try (Connection con = connect()) {
+            con.setAutoCommit(false);
+
+            try {
+                int transactionId = 0;
+
+                try (PreparedStatement ps = con.prepareStatement(findSql)) {
+                    ps.setInt(1, userId);
+                    ps.setInt(2, bookId);
+
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            transactionId = rs.getInt("transaction_id");
+                        }
+                    }
+                }
+
+                if (transactionId == 0) {
+                    con.rollback();
+                    System.out.println("No active borrowing transaction was found.");
+                    return;
+                }
+
+                String updateTransaction = """
+                    UPDATE transactions
+                    SET status = 'RETURNED', return_date = CURDATE()
+                    WHERE transaction_id = ?
+                    """;
+
+                try (PreparedStatement ps = con.prepareStatement(updateTransaction)) {
+                    ps.setInt(1, transactionId);
+                    ps.executeUpdate();
+                }
+
+                String updateBook = """
+                    UPDATE books
+                    SET available_quantity = LEAST(quantity, available_quantity + 1)
+                    WHERE book_id = ?
+                    """;
+
+                try (PreparedStatement ps = con.prepareStatement(updateBook)) {
+                    ps.setInt(1, bookId);
+                    ps.executeUpdate();
+                }
+
+                con.commit();
+                System.out.println("Book returned successfully.");
+
+            } catch (SQLException e) {
+                con.rollback();
+                throw e;
+
+            } finally {
+                con.setAutoCommit(true);
+            }
+
+        } catch (SQLException e) {
+            System.out.println("Return failed: " + e.getMessage());
+        }
+    }
+
+    static int countBorrowed(User user) {
+        String sql = """
+            SELECT COUNT(*)
+            FROM transactions
+            WHERE user_id = ?
+              AND status IN ('BORROWED', 'OVERDUE')
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, user.databaseId);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getInt(1);
+            }
+
+        } catch (SQLException e) {
+            System.out.println("Unable to count borrowed books: " + e.getMessage());
+        }
+
+        return 0;
+    }
+
+    static void updateAvailability(int bookId) {
+        String sql = """
+            UPDATE books
+            SET available_quantity = GREATEST(
+                0,
+                quantity - (
+                    SELECT COUNT(*)
+                    FROM reservations
+                    WHERE book_id = ?
+                      AND status IN ('Pending', 'Accepted')
+                ) - (
+                    SELECT COUNT(*)
+                    FROM transactions
+                    WHERE book_id = ?
+                      AND status IN ('BORROWED', 'OVERDUE')
+                )
+            )
+            WHERE book_id = ?
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, bookId);
+            ps.setInt(2, bookId);
+            ps.setInt(3, bookId);
+            ps.executeUpdate();
+
+            initializeBooks();
+
+        } catch (SQLException e) {
+            System.out.println("Availability update failed: " + e.getMessage());
+        }
+    }
+
+    // =====================================================
+    // MANAGE BOOKS AND SCHOLARLY WORKS
+    // =====================================================
+
+    static void manageCategories() {
+        while (true) {
+            System.out.println("\n--------------- MANAGE CONTENTS ---------------");
+            System.out.println("1. Manage Books");
+            System.out.println("2. Manage Scholarly Works");
+            System.out.println("0. Back");
+
+            int choice = number("Choose: ");
+
+            if (choice == 0) return;
+            if (choice == 1) manageItems(false);
+            else if (choice == 2) manageItems(true);
+            else System.out.println("Invalid choice.");
+        }
+    }
+
+    static boolean scholarly(String category) {
+        return category.equalsIgnoreCase("Capstone")
+            || category.equalsIgnoreCase("Research")
+            || category.equalsIgnoreCase("Case Study")
+            || category.equalsIgnoreCase("Theses");
+    }
+
+    static void manageItems(boolean isScholarly) {
+        while (true) {
+            System.out.println("\n1. View Items");
+            System.out.println("2. Add Item");
+            System.out.println("3. Delete Item");
+            System.out.println("0. Back");
+
+            int choice = number("Choose: ");
+
+            if (choice == 0) return;
+            if (choice == 1) listItems(isScholarly);
+            else if (choice == 2) addItem(isScholarly);
+            else if (choice == 3) deleteItem(isScholarly);
+            else System.out.println("Invalid choice.");
+        }
+    }
+
+    static void listItems(boolean isScholarly) {
+        loadBooksSafely();
+
+        boolean found = false;
+
+        for (Book b : books) {
+            if (isScholarly == scholarly(b.category)) {
+                printBook(b);
+                found = true;
+            }
+        }
+
+        if (!found) System.out.println("No items found.");
+    }
+
+    static void addItem(boolean isScholarly) {
+        String category = "Books";
+
+        if (isScholarly) {
+            System.out.println("1. Capstone");
+            System.out.println("2. Research");
+            System.out.println("3. Case Study");
+            System.out.println("4. Theses");
+
+            int choice = number("Category: ");
+
+            String[] options = {
+                "", "Capstone", "Research", "Case Study", "Theses"
+            };
+
+            if (choice < 1 || choice > 4) {
+                System.out.println("Invalid category.");
+                return;
+            }
+
+            category = options[choice];
+        }
+
+        String isbn = input("ISBN (leave blank if none): ");
+        String title = required("Title: ");
+        String type = required("Type/Genre: ");
+        String author = required("Author: ");
+        int quantity = number("Quantity: ");
+
+        while (quantity < 1) {
+            System.out.println("Quantity must be at least 1.");
+            quantity = number("Quantity: ");
+        }
+
+        addBook(isbn, title, category, type, author, quantity);
+    }
+
+    static void addBook(String isbn, String title, String category,
+                        String type, String author, int quantity) {
+
+        String sql = """
+            INSERT INTO books
+            (isbn, title, category, genre, book_type, author,
+             quantity, available_quantity)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(
+                 sql, Statement.RETURN_GENERATED_KEYS)) {
+
+            ps.setString(1, isbn.isBlank() ? null : isbn);
+            ps.setString(2, title);
+            ps.setString(3, category);
+            ps.setString(4, type);
+            ps.setString(5, type);
+            ps.setString(6, author);
+            ps.setInt(7, quantity);
+            ps.setInt(8, quantity);
+
+            ps.executeUpdate();
+
+            try (ResultSet rs = ps.getGeneratedKeys()) {
+                if (rs.next()) {
+                    System.out.println("Item added successfully. New item ID: "
+                        + rs.getInt(1));
+                }
+            }
+
+            initializeBooks();
+
+        } catch (SQLException e) {
+            System.out.println("Unable to add item: " + e.getMessage());
+        }
+    }
+
+    static void deleteItem(boolean isScholarly) {
+        listItems(isScholarly);
+
+        int id = number("Item ID to delete (0 to cancel): ");
+
+        if (id == 0) return;
+
+        Book b = findBook(id);
+
+        if (b == null || isScholarly != scholarly(b.category)) {
+            System.out.println("Item not found.");
+            return;
+        }
+
+        if (countActiveReservations(b.id) > 0 || countActiveTransactions(b.id) > 0) {
+            System.out.println("Cannot delete a reserved or borrowed item.");
+            return;
+        }
+
+        String sql = "DELETE FROM books WHERE book_id = ?";
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, id);
+
+            if (ps.executeUpdate() > 0) {
+                System.out.println("Item deleted.");
+                initializeBooks();
+                loadBookmarks();
+            }
+
+        } catch (SQLException e) {
+            System.out.println("Unable to delete item: " + e.getMessage());
+        }
+    }
+
+    static int countActiveReservations(int bookId) {
+        String sql = """
+            SELECT COUNT(*) FROM reservations
+            WHERE book_id = ?
+              AND status IN ('Pending', 'Accepted')
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, bookId);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getInt(1);
+            }
+
+        } catch (SQLException e) {
+            System.out.println(e.getMessage());
+        }
+
+        return 0;
+    }
+
+    static int countActiveTransactions(int bookId) {
+        String sql = """
+            SELECT COUNT(*) FROM transactions
+            WHERE book_id = ?
+              AND status IN ('BORROWED', 'OVERDUE')
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, bookId);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getInt(1);
+            }
+
+        } catch (SQLException e) {
+            System.out.println(e.getMessage());
+        }
+
+        return 0;
+    }
+
+    // =====================================================
+    // STUDENT REPOSITORY
+    // =====================================================
+
+    static void categories() {
+        while (true) {
+            System.out.println("\n--------------- REPOSITORY ---------------");
+            System.out.println("1. Books");
+            System.out.println("2. Scholarly Works");
+            System.out.println("3. Search");
+            System.out.println("0. Back");
+
+            int choice = number("Choose: ");
+
+            if (choice == 0) return;
+            if (choice == 1) showCategory("Books");
+            else if (choice == 2) scholarlyMenu();
+            else if (choice == 3) searchBooks();
+            else System.out.println("Invalid choice.");
+        }
+    }
+
+    static void scholarlyMenu() {
+        String[] categories = {
+            "Capstone", "Research", "Case Study", "Theses"
+        };
+
+        while (true) {
+            System.out.println("\n1. Capstone");
+            System.out.println("2. Research");
+            System.out.println("3. Case Study");
+            System.out.println("4. Theses");
+            System.out.println("0. Back");
+
+            int choice = number("Choose: ");
+
+            if (choice == 0) return;
+
+            if (choice < 1 || choice > 4) {
+                System.out.println("Invalid choice.");
+                continue;
+            }
+
+            showCategory(categories[choice - 1]);
+        }
+    }
+
+    static void showCategory(String category) {
+        while (true) {
+            loadBooksSafely();
+
+            System.out.println("\n--------------- "
+                + category.toUpperCase(Locale.ROOT) + " ---------------");
+
+            boolean found = false;
+
+            for (Book b : books) {
+                if (b.category.equalsIgnoreCase(category)) {
+                    printBook(b);
+                    found = true;
+                }
+            }
+
+            if (!found) System.out.println("No items found.");
+
+            int id = number("\nSelect item ID (0 to back): ");
+
+            if (id == 0) return;
+
+            Book b = findBook(id);
+
+            if (b == null || !b.category.equalsIgnoreCase(category)) {
+                System.out.println("Item not found in this category.");
+                continue;
+            }
+
+            bookOptions(b);
+        }
+    }
+
+    static void searchBooks() {
+        loadBooksSafely();
+
+        String key = required("Search title, author, category, or genre: ")
+            .toLowerCase(Locale.ROOT);
+
+        boolean found = false;
+
+        for (Book b : books) {
+            if (b.title.toLowerCase(Locale.ROOT).contains(key)
+                || b.author.toLowerCase(Locale.ROOT).contains(key)
+                || b.category.toLowerCase(Locale.ROOT).contains(key)
+                || b.type.toLowerCase(Locale.ROOT).contains(key)) {
+
+                printBook(b);
+                found = true;
+            }
+        }
+
+        if (!found) System.out.println("No matching items found.");
+    }
+
+    static void printBook(Book b) {
+        System.out.println("\nID: " + b.id);
+        System.out.println("ISBN: " + safe(b.isbn));
+        System.out.println("Title: " + b.title);
+        System.out.println("Category: " + b.category);
+        System.out.println("Type/Genre: " + b.type);
+        System.out.println("Author: " + b.author);
+        System.out.println("Availability: "
+            + (b.available ? "Available" : "Unavailable"));
+    }
+
+    static void bookOptions(Book b) {
+        while (true) {
+            printBook(b);
+
+            System.out.println("\n1. Bookmark");
+            System.out.println("2. Reserve");
+            System.out.println("0. Back");
+
+            int choice = number("Choose: ");
+
+            if (choice == 0) return;
+            if (choice == 1) bookmarkBook(b);
+            else if (choice == 2) reserveBook(b);
+            else System.out.println("Invalid choice.");
+        }
+    }
+
+    // =====================================================
+    // BOOKMARKS
+    // =====================================================
+
+    static void bookmarkBook(Book b) {
+        String sql = """
+            INSERT IGNORE INTO bookmarks (user_id, book_id)
+            VALUES (?, ?)
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, currentUser.databaseId);
+            ps.setInt(2, b.id);
+
+            if (ps.executeUpdate() > 0) {
+                System.out.println("Added to bookmarks.");
+            } else {
+                System.out.println("Already bookmarked.");
+            }
+
+            loadBookmarks();
+
+        } catch (SQLException e) {
+            System.out.println("Bookmark error: " + e.getMessage());
+        }
+    }
+
+    static void showBookmarks() {
+        while (true) {
+            try {
+                initializeBooks();
+                loadBookmarks();
+            } catch (SQLException e) {
+                System.out.println("Unable to load bookmarks: " + e.getMessage());
+                return;
+            }
+
+            System.out.println("\n--------------- MY BOOKMARKS ---------------");
+
+            boolean found = false;
+
+            for (Bookmark mark : bookmarks) {
+                if (mark.owner.databaseId == currentUser.databaseId) {
+                    printBook(mark.book);
+                    found = true;
+                }
+            }
+
+            if (!found) {
+                System.out.println("No bookmarks yet.");
+                return;
+            }
+
+            System.out.println("\n1. Remove Bookmark");
+            System.out.println("0. Back");
+
+            int choice = number("Choose: ");
+
+            if (choice == 0) return;
+
+            if (choice == 1) {
+                int id = number("Item ID to remove: ");
+
+                String sql = """
+                    DELETE FROM bookmarks
+                    WHERE user_id = ? AND book_id = ?
+                    """;
+
+                try (Connection con = connect();
+                     PreparedStatement ps = con.prepareStatement(sql)) {
+
+                    ps.setInt(1, currentUser.databaseId);
+                    ps.setInt(2, id);
+
+                    System.out.println(ps.executeUpdate() > 0
+                        ? "Bookmark removed."
+                        : "Bookmark not found.");
+
+                } catch (SQLException e) {
+                    System.out.println("Unable to remove bookmark: " + e.getMessage());
+                }
+
+            } else {
+                System.out.println("Invalid choice.");
+            }
+        }
+    }
+
+    // =====================================================
+    // RESERVE BOOK
+    // =====================================================
+
+    static void reserveBook(Book b) {
+        loadBooksSafely();
+
+        b = findBook(b.id);
+
+        if (b == null || !b.available) {
+            System.out.println("This item is unavailable.");
+            return;
+        }
+
+        System.out.println("Reservations are allowed until 5:00 PM.");
+
+        String date = required("Date (DD/MM/YYYY): ");
+
+        DateTimeFormatter dateFormat =
+            DateTimeFormatter.ofPattern("dd/MM/uuuu")
+                .withResolverStyle(ResolverStyle.STRICT);
+
+        LocalDate selectedDate;
+
+        try {
+            selectedDate = LocalDate.parse(date, dateFormat);
+        } catch (DateTimeParseException e) {
+            System.out.println("Invalid date format.");
+            return;
+        }
+
+        if (selectedDate.isBefore(LocalDate.now())) {
+            System.out.println("Date cannot be in the past.");
+            return;
+        }
+
+        String time = required("Time (example: 4:30 PM): ");
+        LocalTime selectedTime = parseTime(time);
+
+        if (selectedTime == null) {
+            System.out.println("Invalid time format.");
+            return;
+        }
+
+        if (selectedTime.isAfter(LocalTime.of(17, 0))) {
+            System.out.println("Reservation time must be 5:00 PM or earlier.");
+            return;
+        }
+
+        if (selectedDate.equals(LocalDate.now())
+            && selectedTime.isBefore(LocalTime.now())) {
+            System.out.println("Reservation time cannot be in the past.");
+            return;
+        }
+
+        if (countBorrowed(currentUser) >= 3) {
+            System.out.println("Maximum of 3 borrowed books reached.");
+            return;
+        }
+
+        String sql = """
+            INSERT INTO reservations
+            (user_id, book_id, reservation_date, reservation_time, status)
+            VALUES (?, ?, ?, ?, 'Pending')
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, currentUser.databaseId);
+            ps.setInt(2, b.id);
+            ps.setTimestamp(3, Timestamp.valueOf(selectedDate.atStartOfDay()));
+            ps.setTime(4, Time.valueOf(selectedTime));
+
+            ps.executeUpdate();
+
+            loadReservations();
+            updateAvailability(b.id);
+
+            notifyUser(currentUser,
+                "Your reservation for \"" + b.title
+                + "\" is pending Admin approval.");
+
+            System.out.println("Reservation submitted. Status: Pending.");
+
+        } catch (SQLException e) {
+            System.out.println("Reservation failed: " + e.getMessage());
+        }
+    }
+
+    static LocalTime parseTime(String value) {
+        DateTimeFormatter[] formats = {
+            DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("hh:mm a", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("H:mm", Locale.ENGLISH)
+        };
+
+        for (DateTimeFormatter format : formats) {
+            try {
+                return LocalTime.parse(value.toUpperCase(Locale.ROOT), format);
+            } catch (DateTimeParseException ignored) {
+            }
+        }
+
+        return null;
+    }
+
+    // =====================================================
+    // STUDENT TRANSACTIONS
+    // =====================================================
+
+    static void transactions() {
+        while (true) {
+            System.out.println("\n--------------- TRANSACTIONS ---------------");
+            System.out.println("1. Borrowed Books");
+            System.out.println("2. Reservations");
+            System.out.println("3. History");
+            System.out.println("0. Back");
+
+            int choice = number("Choose: ");
+
+            if (choice == 0) return;
+            if (choice == 1) showBorrowedBooks();
+            else if (choice == 2) showReservations();
+            else if (choice == 3) showHistory();
+            else System.out.println("Invalid choice.");
+        }
+    }
+
+    static void showBorrowedBooks() {
+        System.out.println("\n--------------- MY BORROWED BOOKS ---------------");
+
+        String sql = """
+            SELECT b.isbn, b.title, t.borrow_date,
+                   t.due_date, t.status
+            FROM transactions t
+            JOIN books b ON t.book_id = b.book_id
+            WHERE t.user_id = ?
+              AND t.status IN ('BORROWED', 'OVERDUE')
+            ORDER BY t.borrow_date DESC
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, currentUser.databaseId);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                boolean found = false;
+
+                while (rs.next()) {
+                    found = true;
+
+                    System.out.println("\nISBN: " + safe(rs.getString("isbn")));
+                    System.out.println("Book: " + rs.getString("title"));
+                    System.out.println("Date Borrowed: " + rs.getDate("borrow_date"));
+                    System.out.println("Due Date: " + rs.getDate("due_date"));
+                    System.out.println("Status: " + rs.getString("status"));
+                }
+
+                if (!found) {
+                    System.out.println("You currently have no borrowed books.");
+                }
+            }
+
+        } catch (SQLException e) {
+            System.out.println("Unable to load borrowed books: " + e.getMessage());
+        }
+    }
+
+    static void showReservations() {
+        loadReservationsSafely();
+
+        System.out.println("\n--------------- MY RESERVATIONS ---------------");
+
+        boolean found = false;
+
+        for (Reservation r : reservations) {
+            if (r.borrower.databaseId == currentUser.databaseId) {
+                System.out.println("\nBook: " + r.book.title);
+                System.out.println("Date: " + r.date);
+                System.out.println("Time: " + r.time);
+                System.out.println("Status: " + r.status);
+                found = true;
+            }
+        }
+
+        if (!found) System.out.println("No reservations.");
+    }
+
+    static void showHistory() {
+        System.out.println("\n--------------- TRANSACTION HISTORY ---------------");
+
+        String sql = """
+            SELECT t.transaction_id, b.title, t.borrow_date,
+                   t.due_date, t.return_date, t.status
+            FROM transactions t
+            JOIN books b ON t.book_id = b.book_id
+            WHERE t.user_id = ?
+            ORDER BY t.transaction_id DESC
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, currentUser.databaseId);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                boolean found = false;
+
+                while (rs.next()) {
+                    found = true;
+
+                    System.out.println("\n" + rs.getString("title"));
+                    System.out.println("Borrowed: " + rs.getDate("borrow_date"));
+                    System.out.println("Due: " + rs.getDate("due_date"));
+                    System.out.println("Returned: " + rs.getDate("return_date"));
+                    System.out.println("Status: " + rs.getString("status"));
+                }
+
+                if (!found) {
+                    System.out.println("No transaction history yet.");
+                }
+            }
+
+        } catch (SQLException e) {
+            System.out.println("Unable to load history: " + e.getMessage());
+        }
+    }
+
+    // =====================================================
+    // LIBRARY GUIDELINES AND VIRTUAL CARD
+    // =====================================================
+
+    static void libraryGuidelines() {
+        System.out.println("\n--------------- LIBRARY GUIDELINES ---------------");
+        System.out.println("1. Late, damaged, or lost books may result in a PHP 100+ penalty.");
+        System.out.println("2. Users are responsible for borrowed materials.");
+        System.out.println("3. Students may borrow a maximum of 3 books at a time.");
+        System.out.println("4. Reservations require a preferred date and time.");
+        System.out.println("5. Reservations are allowed until 5:00 PM.");
+        System.out.println("6. Items with active reservations are unavailable to others.");
+        System.out.println("7. Students should present their virtual library card.");
+    }
+
+    static void showLibraryCard() {
+        System.out.println("\n========== VIRTUAL LIBRARY CARD ==========");
+        System.out.println("ACADLIB - Polytechnic University of the Philippines");
+        System.out.println("Name: " + currentUser.name);
+        System.out.println("Type: " + currentUser.category);
+        System.out.println("ID: " + currentUser.idNumber);
+        System.out.println("Status: Active");
+
+        int index = users.indexOf(currentUser);
+
+        System.out.println("Card Number: "
+            + (index >= 0 && index < libraryCards.length
+                ? libraryCards[index] : "Not assigned"));
+    }
+
+    // =====================================================
+    // INPUT METHODS
+    // =====================================================
+
+    static int number(String prompt) {
+        while (true) {
+            System.out.print(prompt);
+
+            try {
+                return Integer.parseInt(scanner.nextLine().trim());
+            } catch (NumberFormatException e) {
+                System.out.println("Please enter a valid number.");
+            }
+        }
+    }
+
+    static String input(String prompt) {
+        System.out.print(prompt);
+        return scanner.nextLine().trim();
+    }
+
+    static String required(String prompt) {
+        while (true) {
+            String value = input(prompt);
+
+            if (!value.isEmpty()) return value;
+
+            System.out.println("This field cannot be empty.");
+        }
+    }
+
+    static boolean yesNo(String prompt) {
+        while (true) {
+            String answer = input(prompt);
+
+            if (answer.equalsIgnoreCase("Y")) return true;
+            if (answer.equalsIgnoreCase("N")) return false;
+
+            System.out.println("Enter Y or N.");
+        }
+    }
+}
