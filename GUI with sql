@@ -57,6 +57,7 @@ private JLabel welcomeLabel;
 private AppButton notificationsButton;
 private JTextField searchField;
 private String currentSearch = "";
+private String activePage = "HOME";
 private TabView transactionTabs;
 private final Map<String, AppButton> navButtons = new HashMap<>();
 private DefaultTableModel booksModel;
@@ -99,9 +100,11 @@ private void initializeData() {
             u.databaseId = ((Number)m.get("user_id")).intValue();
             u.age = m.get("age") == null ? 0 : ((Number)m.get("age")).intValue();
             u.programYear = Objects.toString(m.get("program_year"), "");
+            u.profileImagePath = Objects.toString(m.get("profile_image_path"), "");
             users.add(u);
         }
         loadBooksFromDatabase();
+        loadReservationsFromDatabase();
     } catch (Exception ex) {
         JOptionPane.showMessageDialog(this, "Cannot load AcadLib database: " + ex.getMessage(),
             "Database Connection", JOptionPane.ERROR_MESSAGE);
@@ -114,9 +117,11 @@ private void loadBooksFromDatabase() throws SQLException {
         String type = (category.equalsIgnoreCase("Books") ? "Book" : "Scholarly Work");
         String genre = Objects.toString(m.get("genre"), "");
         if (genre.isBlank()) genre = Objects.toString(m.get("book_type"), "");
+        int availableCopies = ((Number)m.getOrDefault(
+            "effective_available_quantity", m.get("available_quantity"))).intValue();
         Book b = new Book(Objects.toString(m.get("isbn"), ""), Objects.toString(m.get("title"), ""),
             Objects.toString(m.get("author"), ""), genre, type,
-            ((Number)m.get("available_quantity")).intValue() > 0 ? "Available" : "Unavailable");
+            availableCopies > 0 ? "Available" : "Unavailable");
         b.databaseId = ((Number)m.get("book_id")).intValue();
         b.imagePath = Objects.toString(m.get("image_path"), "");
         books.add(b);
@@ -136,6 +141,23 @@ private void loadTransactionsFromDatabase() throws SQLException {
             Objects.toString(m.get("status"), ""));
         t.databaseId = ((Number)m.get("transaction_id")).intValue();
         transactions.add(t);
+    }
+}
+private void loadReservationsFromDatabase() throws SQLException {
+    reservations.clear();
+    for (Map<String,Object> m : Database.getReservations()) {
+        Reservation r = new Reservation(
+            Objects.toString(m.get("student_id"), ""),
+            Objects.toString(m.get("isbn"), ""),
+            Objects.toString(m.get("title"), ""),
+            ((Date)m.get("reservation_day")).toLocalDate(),
+            Objects.toString(m.get("reservation_time"), ""),
+            Objects.toString(m.get("status"), "Pending")
+        );
+        r.databaseId = ((Number)m.get("reservation_id")).intValue();
+        reservations.add(r);
+        // Do not mark the entire title unavailable just because one reservation exists.
+        // Book availability is loaded from books.available_quantity in loadBooksFromDatabase().
     }
 }
 // LOGIN
@@ -201,14 +223,18 @@ try {
         found.databaseId = ((Number)m.get("user_id")).intValue();
         found.age = m.get("age") == null ? 0 : ((Number)m.get("age")).intValue();
         found.programYear = Objects.toString(m.get("program_year"), "");
+        found.profileImagePath = Objects.toString(m.get("profile_image_path"), "");
     }
 } catch (Exception dbError) {
     JOptionPane.showMessageDialog(this, "Database login failed: " + dbError.getMessage());
 }
 if (found != null) {
 currentUser = found;
-try { loadBooksFromDatabase(); loadTransactionsFromDatabase(); currentUser.bookmarks.clear();
+try { loadBooksFromDatabase(); loadTransactionsFromDatabase(); loadReservationsFromDatabase(); currentUser.bookmarks.clear();
     for (Integer bid : Database.getBookmarks(currentUser.databaseId)) for (Book bk : books) if (bk.databaseId == bid) currentUser.bookmarks.add(bk.isbn);
+    currentUser.notifications.clear();
+    for (Map<String,Object> note : Database.getNotifications(currentUser.databaseId))
+        currentUser.notifications.add(Objects.toString(note.get("notification"), ""));
 } catch (Exception ex) { JOptionPane.showMessageDialog(this, "Unable to load account data: " + ex.getMessage()); }
 addLog(currentUser.getFullName() + " logged into AcadLib.");
 showMainApplication();
@@ -850,7 +876,7 @@ for (Book b : choices) if ((b.title + " — " + b.author).equals(selected)) retu
 return null;
 }
 private void reserveBook(Book b) {
-if (!b.status.equalsIgnoreCase("Available") || hasActiveReservation(b.isbn)) {
+if (!b.status.equalsIgnoreCase("Available")) {
 JOptionPane.showMessageDialog(this, "This item is unavailable because it is already reserved or borrowed.");
 return;
 }
@@ -894,8 +920,17 @@ if (activeCount >= 3) {
 JOptionPane.showMessageDialog(this, "Students may borrow or reserve a maximum of 3 books at a time.");
 return;
 }
-reservations.add(new Reservation(currentUser.id, b.isbn, b.title, date,
-time.format(DateTimeFormatter.ofPattern("h:mm a")), "Pending"));
+String reservationTime = time.format(DateTimeFormatter.ofPattern("h:mm a"));
+int reservationId;
+try {
+    reservationId = Database.addReservation(currentUser.databaseId, b.databaseId, date, time);
+} catch (Exception ex) {
+    JOptionPane.showMessageDialog(this, "Unable to save reservation: " + ex.getMessage());
+    return;
+}
+Reservation newReservation = new Reservation(currentUser.id, b.isbn, b.title, date, reservationTime, "Pending");
+newReservation.databaseId = reservationId;
+reservations.add(newReservation);
 notifyAdmins(currentUser.getFullName() + " submitted a reservation for '" + b.title
         + "' on " + date + " at " + time.format(DateTimeFormatter.ofPattern("h:mm a")) + ".");
 b.status = "Unavailable";
@@ -919,7 +954,8 @@ return null;
 private boolean hasActiveReservation(String isbn) {
 for (Reservation r : reservations) {
 if (r.isbn.equalsIgnoreCase(isbn)
-&& !r.status.equalsIgnoreCase("Returned")) return true;
+&& !r.status.equalsIgnoreCase("Returned")
+&& !r.status.equalsIgnoreCase("Rejected")) return true;
 }
 return false;
 }
@@ -1256,26 +1292,26 @@ int index = table.convertRowIndexToModel(row);
 int n = Integer.parseInt(model.getValueAt(index, 0).toString()) - 1;
 if (n >= 0 && n < reservations.size()) {
 Reservation r = reservations.get(n);
-r.status = status;
-Book b = findBook(r.isbn);
-if (b != null) {
-    boolean stillReserved = reservations.stream().anyMatch(other -> other != r
-        && other.isbn.equalsIgnoreCase(r.isbn)
-        && !other.status.equalsIgnoreCase("Returned")
-        && !other.status.equalsIgnoreCase("Rejected"));
-    b.status = (status.equalsIgnoreCase("Returned") || status.equalsIgnoreCase("Rejected"))
-        && !stillReserved ? "Available" : "Unavailable";
+try {
+    Database.updateReservationStatus(r.databaseId, status);
+    loadReservationsFromDatabase();
+    loadBooksFromDatabase();
+} catch (Exception ex) {
+    JOptionPane.showMessageDialog(this, "Unable to update reservation: " + ex.getMessage());
+    return;
 }
 addLog("Admin updated reservation for " + r.title + " to " + status);
 User reservationOwner = findUser(r.userId);
 if (reservationOwner != null) {
-reservationOwner.notifications.add(
-"Your reservation for '" + r.title + "' is now " + status + "."
-);
+    String notice = "Your reservation for '" + r.title + "' is now " + status + ".";
+    reservationOwner.notifications.add(notice);
+    try { Database.addNotification(reservationOwner.databaseId, notice); }
+    catch (Exception ex) { System.err.println("Could not save reservation notification: " + ex.getMessage()); }
 }
 refreshNotificationButton();
 refresh.run();
 refreshAllTables();
+if (borrowedModel != null) refreshTransactions();
 }
 }
 private JPanel createAdminContentsPage() {
@@ -1301,8 +1337,11 @@ edit.addActionListener(e->{int row=table.getSelectedRow();if(row<0)
 title=model.getValueAt(table.convertRowIndexToModel(row),1).toString();for(Book
 b:books)if(b.title.equals(title)){showBookForm(b);break;}refresh.run();});
 remove.addActionListener(e->{int row=table.getSelectedRow();if(row<0)
-{JOptionPane.showMessageDialog(this,"Select content first.");return;}String
-title=model.getValueAt(table.convertRowIndexToModel(row),1).toString();books.removeIf(b -> b.title.equals(title));addLog("Admin removed content: "+title);refresh.run();});
+{JOptionPane.showMessageDialog(this,"Select content first.");return;}String title=model.getValueAt(table.convertRowIndexToModel(row),1).toString();
+Book target = null; for (Book b : books) if (b.title.equals(title)) { target = b; break; }
+if (target != null) { try { Database.deleteBook(target.databaseId); books.remove(target); }
+catch (Exception ex) { JOptionPane.showMessageDialog(this, "Unable to remove content: " + ex.getMessage()); return; } }
+addLog("Admin removed content: "+title);refresh.run();});
 back.addActionListener(e->showPage("HOME")); return panel;
 }
 private JPanel createAddAdminPage() {
@@ -1331,7 +1370,16 @@ if(newId.isEmpty()||f.isEmpty()||l.isEmpty()||em.isEmpty()||un.isEmpty()||pw.isE
 { JOptionPane.showMessageDialog(this,"Complete all fields."); return; }
 for(User u:users) if(u.id.equalsIgnoreCase(newId)||u.username.equalsIgnoreCase(un)||
 u.email.equalsIgnoreCase(em)){JOptionPane.showMessageDialog(this,"ID, username, or email already exists.");return;}
-users.add(new User(newId,f,l,em,un,pw,"Admin")); addLog("Admin account created: " + un);
+try {
+    int newUserId = Database.addUser(newId, f, l, em, 0, "Library Administration", un, pw, "ADMIN");
+    User created = new User(newId, f, l, em, un, pw, "Admin");
+    created.databaseId = newUserId;
+    users.add(created);
+} catch (Exception ex) {
+    JOptionPane.showMessageDialog(this, "Unable to create admin: " + ex.getMessage());
+    return;
+}
+addLog("Admin account created: " + un);
 JOptionPane.showMessageDialog(this,"Admin account created successfully.");
 id.setText("");first.setText("");last.setText("");email.setText("");username.setText("");password.setText("");
 });
@@ -1343,8 +1391,17 @@ JPanel panel = pageShell("MESSAGES");
 JTextArea conversation = new JTextArea(); conversation.setEditable(false);
 conversation.setLineWrap(true); conversation.setWrapStyleWord(true);
 conversation.setFont(new Font("Arial",Font.PLAIN,15));
-Runnable refresh = () -> { conversation.setText(""); for(String m:messages)
-conversation.append(m+"\n\n"); };
+Runnable refresh = () -> {
+    conversation.setText("");
+    try {
+        for (Map<String,Object> m : Database.getMessages(currentUser.databaseId)) {
+            String sender = Objects.toString(m.get("first_name"), "") + " " + Objects.toString(m.get("last_name"), "");
+            conversation.append(sender.trim() + ": " + Objects.toString(m.get("message"), "") + "\n\n");
+        }
+    } catch (Exception ex) {
+        conversation.setText("Unable to load messages: " + ex.getMessage());
+    }
+};
 refresh.run();
 JScrollPane scroll = new JScrollPane(conversation);
 scroll.setBorder(BorderFactory.createLineBorder(SIDEBAR));
@@ -1355,8 +1412,16 @@ bottom.add(input,BorderLayout.CENTER); bottom.add(send,BorderLayout.EAST);
 JPanel center = new JPanel(new BorderLayout(0,12)); center.setOpaque(false);
 center.add(scroll,BorderLayout.CENTER); center.add(bottom,BorderLayout.SOUTH);
 panel.add(center,BorderLayout.CENTER);
-send.addActionListener(e -> { String msg=input.getText().trim(); if(msg.isEmpty())return;
-messages.add(currentUser.getFullName()+" ("+currentUser.role+"): "+msg); addLog("Message sent by "+currentUser.getFullName()); input.setText(""); refresh.run(); });
+send.addActionListener(e -> {
+    String msg=input.getText().trim(); if(msg.isEmpty()) return;
+    try {
+        Database.sendMessageToAll(currentUser.databaseId, msg);
+        addLog("Message sent by " + currentUser.getFullName());
+        input.setText(""); refresh.run();
+    } catch (Exception ex) {
+        JOptionPane.showMessageDialog(this, "Message could not be sent: " + ex.getMessage());
+    }
+});
 input.addActionListener(e -> send.doClick());
 return panel;
 }
@@ -1389,12 +1454,18 @@ JScrollPane scroll = new JScrollPane(area);
 scroll.setPreferredSize(new Dimension(500, 330));
 JOptionPane.showMessageDialog(this, scroll, "Notifications",
 JOptionPane.INFORMATION_MESSAGE);
+try { Database.markNotificationsRead(currentUser.databaseId); }
+catch (Exception ex) { JOptionPane.showMessageDialog(this, "Could not mark notifications as read: " + ex.getMessage()); }
 currentUser.notifications.clear();
 refreshNotificationButton();
 }
 private void notifyAdmins(String message) {
 for (User user : users) {
-if (user.isAdmin()) user.notifications.add(message);
+    if (user.isAdmin()) {
+        user.notifications.add(message);
+        try { Database.addNotification(user.databaseId, message); }
+        catch (Exception ex) { System.err.println("Notification save failed: " + ex.getMessage()); }
+    }
 }
 }
 private User findUser(String id) { for(User u:users) if(u.id.equals(id)) return u; return null; }
@@ -1602,6 +1673,19 @@ private String copyBookImageToDataFolder(java.io.File source) throws java.io.IOE
     return target.toString();
 }
 
+private String copyProfileImageToDataFolder(java.io.File source) throws java.io.IOException {
+    java.nio.file.Path folder = java.nio.file.Paths.get("acadlib-data", "profile-images");
+    java.nio.file.Files.createDirectories(folder);
+    String original = source.getName();
+    String extension = "";
+    int dot = original.lastIndexOf('.');
+    if (dot >= 0) extension = original.substring(dot).toLowerCase(java.util.Locale.ROOT);
+    String safeName = "profile_" + java.util.UUID.randomUUID() + extension;
+    java.nio.file.Path target = folder.resolve(safeName);
+    java.nio.file.Files.copy(source.toPath(), target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    return target.toString();
+}
+
 private void styleCombo(JComboBox<String> combo) {
 combo.setFont(new Font("Arial", Font.PLAIN, 15));
 combo.setBackground(WHITE);
@@ -1735,19 +1819,7 @@ Book book = findBook(isbn);
 if (book == null) {
 return;
 }
-reservations.add(new Reservation(
-currentUser.id,
-book.isbn,
-book.title,
-LocalDate.now(),
-"4:30 PM",
-"Pending"
-));
-addLog(currentUser.getFullName()
-+ " reserved " + book.title);
-JOptionPane.showMessageDialog(
-this, "Reservation submitted!"
-);
+reserveBook(book);
 }
 private void bookmarkSelectedBook() {
 int row = booksTable.getSelectedRow();
@@ -1952,6 +2024,23 @@ saveButton.addActionListener(e -> {
             return;
         }
     }
+    String savedProfilePath = selectedPhoto[0];
+    try {
+        if (savedProfilePath != null && !savedProfilePath.isBlank()) {
+            java.io.File selectedFile = new java.io.File(savedProfilePath);
+            if (!savedProfilePath.replace('\\', '/').contains("acadlib-data/profile-images/")) {
+                savedProfilePath = copyProfileImageToDataFolder(selectedFile);
+            }
+        }
+        Database.updateUserProfile(currentUser.databaseId,
+            first.getText().trim(), last.getText().trim(), email.getText().trim(),
+            currentUser.isAdmin() ? currentUser.age : newAge,
+            currentUser.isAdmin() ? currentUser.programYear : program.getText().trim(),
+            new String(password.getPassword()), savedProfilePath);
+    } catch (Exception ex) {
+        JOptionPane.showMessageDialog(dialog, "Profile could not be saved: " + ex.getMessage());
+        return;
+    }
     currentUser.firstName = first.getText().trim();
     currentUser.lastName = last.getText().trim();
     currentUser.email = email.getText().trim();
@@ -1960,7 +2049,7 @@ saveButton.addActionListener(e -> {
         currentUser.programYear = program.getText().trim();
     }
     currentUser.password = new String(password.getPassword());
-    currentUser.profileImagePath = selectedPhoto[0];
+    currentUser.profileImagePath = savedProfilePath;
     addLog(currentUser.getFullName() + " updated their profile.");
     dialog.dispose();
     showMainApplication();
@@ -2051,17 +2140,6 @@ t.status
 });
 }
 }
-for (Reservation r : reservations) {
-if (r.userId.equals(currentUser.id)) {
-returnedModel.addRow(new Object[]{
-r.isbn,
-r.title,
-r.date.format(dateFormatter) + " " + r.time,
-"Reservation",
-r.status
-});
-}
-}
 }
 private void refreshBookmarks() {
 if (bookmarkModel == null) {
@@ -2105,13 +2183,50 @@ activityArea.append(log + "\n\n");
 }
 }
 private void refreshAllTables() {
-try { loadBooksFromDatabase(); } catch (Exception ex) { System.err.println("Book refresh: " + ex.getMessage()); }
-refreshBooksTable("");
-refreshScholarlyTable();
-refreshTransactions();
-refreshBookmarks();
-refreshUsers();
-refreshActivity();
+    try {
+        loadBooksFromDatabase();
+        loadReservationsFromDatabase();
+        if (currentUser != null) loadTransactionsFromDatabase();
+    } catch (Exception ex) {
+        JOptionPane.showMessageDialog(
+            this,
+            "Unable to refresh AcadLib records from MySQL:\n" + ex.getMessage(),
+            "Database Refresh Error",
+            JOptionPane.ERROR_MESSAGE
+        );
+        return;
+    }
+
+    refreshBooksTable("");
+    refreshScholarlyTable();
+    refreshTransactions();
+    refreshBookmarks();
+    refreshUsers();
+    refreshActivity();
+
+    if ("BOOKS".equals(activePage) || "SCHOLARLY".equals(activePage)) {
+        rebuildContentPage(activePage);
+    }
+}
+
+private void rebuildContentPage(String page) {
+    if (pagePanel == null || pageLayout == null) return;
+
+    Component[] existing = pagePanel.getComponents();
+    for (Component component : existing) {
+        if (page.equals(component.getName())) {
+            pagePanel.remove(component);
+        }
+    }
+
+    JPanel refreshed = "BOOKS".equals(page)
+            ? createBooksPage()
+            : createScholarlyWorksPage();
+    refreshed.setName(page);
+    pagePanel.add(refreshed, page);
+    pagePanel.revalidate();
+    pagePanel.repaint();
+    pageLayout.show(pagePanel, page);
 }
 // SEARCH / USER / BOOK METHODS
 private User findUser(String username, String password) {
@@ -2142,40 +2257,37 @@ refreshActivity();
 }
 // PAGE NAVIGATION
 private void showPage(String page) {
-if (pageLayout == null) {
-return;
-}
-if (page.equals("BOOKS") || page.equals("SCHOLARLY")) {
-Component[] existing = pagePanel.getComponents();
-for (Component component : existing) {
-String target = page.equals("BOOKS") ? "BOOKS" : "SCHOLARLY";
-if (target.equals(component.getName())) pagePanel.remove(component);
-}
-JPanel refreshed = page.equals("BOOKS") ? createBooksPage() :
-createScholarlyWorksPage();
-refreshed.setName(page);
-pagePanel.add(refreshed, page);
-pagePanel.revalidate();
-pagePanel.repaint();
-}
-if (page.equals("BOOKS")) {
-refreshBooksTable("");
-}
-if (page.equals("SCHOLARLY")) {
-refreshScholarlyTable();
-}
-if (page.equals("TRANSACTIONS")) {
-refreshTransactions();
-}
-if (page.equals("BOOKMARKS")) {
-refreshBookmarks();
-}
-if (page.equals("HOME") && currentUser != null && currentUser.isAdmin()) {
-refreshUsers();
-refreshActivity();
-}
-setNavigationHighlight(page);
-pageLayout.show(pagePanel, page);
+    if (pageLayout == null) return;
+
+    if ("BOOKS".equals(page) || "SCHOLARLY".equals(page)) {
+        try {
+            loadBooksFromDatabase();
+            loadReservationsFromDatabase();
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(
+                this,
+                "Unable to load current book availability from MySQL:\n" + ex.getMessage(),
+                "Database Refresh Error",
+                JOptionPane.ERROR_MESSAGE
+            );
+            return;
+        }
+        rebuildContentPage(page);
+    }
+
+    if ("BOOKS".equals(page)) refreshBooksTable("");
+    if ("SCHOLARLY".equals(page)) refreshScholarlyTable();
+    if ("TRANSACTIONS".equals(page)) refreshTransactions();
+    if ("BOOKMARKS".equals(page)) refreshBookmarks();
+
+    if ("HOME".equals(page) && currentUser != null && currentUser.isAdmin()) {
+        refreshUsers();
+        refreshActivity();
+    }
+
+    activePage = page;
+    setNavigationHighlight(page);
+    pageLayout.show(pagePanel, page);
 }
 private void updateWelcome() {
 if (welcomeLabel != null && currentUser != null) {
@@ -2402,6 +2514,7 @@ this.status = status;
 }
 }
 static class Reservation {
+int databaseId;
 String userId;
 String isbn;
 String title;
