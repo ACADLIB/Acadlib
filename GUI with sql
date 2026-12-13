@@ -1393,6 +1393,7 @@ JPanel panel = pageShell("MESSAGES");
 JTextArea conversation = new JTextArea(); conversation.setEditable(false);
 conversation.setLineWrap(true); conversation.setWrapStyleWord(true);
 conversation.setFont(new Font("Arial",Font.PLAIN,15));
+conversation.setBackground(DARK_RED);
 conversation.setForeground(Color.WHITE);
 Runnable refresh = () -> {
     conversation.setText("");
@@ -1450,7 +1451,7 @@ area.setEditable(false);
 area.setLineWrap(true);
 area.setWrapStyleWord(true);
 area.setFont(new Font("Arial", Font.PLAIN, 14));
-area.setBackground(LIGHT_PINK);
+area.setBackground(DARK_RED);
 area.setForeground(Color.WHITE);
 area.setBorder(new EmptyBorder(12, 12, 12, 12));
 JScrollPane scroll = new JScrollPane(area);
@@ -2142,6 +2143,27 @@ activity,
 t.status
 });
 }
+}
+try {
+    for (Map<String,Object> h : Database.getReservationHistory(currentUser.databaseId)) {
+        String status = Objects.toString(h.get("status"), "");
+        Object changedAt = h.get("changed_at");
+        String dateText = "";
+        if (changedAt instanceof java.sql.Timestamp) {
+            dateText = ((java.sql.Timestamp) changedAt).toLocalDateTime().toLocalDate().format(dateFormatter);
+        } else if (changedAt instanceof java.sql.Date) {
+            dateText = ((java.sql.Date) changedAt).toLocalDate().format(dateFormatter);
+        }
+        returnedModel.addRow(new Object[]{
+            Objects.toString(h.get("isbn"), ""),
+            Objects.toString(h.get("title"), ""),
+            dateText,
+            "Reservation " + status,
+            status
+        });
+    }
+} catch (Exception ex) {
+    JOptionPane.showMessageDialog(this, "Unable to load reservation decisions: " + ex.getMessage());
 }
 }
 private void refreshBookmarks() {
