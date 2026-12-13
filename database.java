@@ -6,9 +6,9 @@ import java.time.LocalTime;
 import java.util.*;
 
 public final class Database {
-    private static final String URL = "jdbc:mysql://localhost:3306/acadlib_db?useSSL=false&serverTimezone=Asia/Manila&allowPublicKeyRetrieval=true";
-    private static final String USER = System.getenv().getOrDefault("ACADLIB_DB_USER", "root");
-    private static final String PASSWORD = System.getenv().getOrDefault("ACADLIB_DB_PASSWORD", "");
+    private static final String URL = "jdbc:mysql://localhost:3306/acadlib_db";
+    private static final String USER = "root";
+    private static final String PASSWORD = "Micaela123@";
 
     private Database() {}
 
