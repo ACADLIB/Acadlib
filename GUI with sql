@@ -30,8 +30,9 @@ import java.sql.SQLException;
 import java.sql.Date;
 import java.util.List;
 import java.util.Objects;
-public class LibrarySystemmGUI extends JFrame {
-// COLOR PALETTE
+
+public class LibrarysystemmGUI extends JFrame {
+
 private static final Color SIDEBAR = new Color(222, 151, 153);
 private static final Color CARD = new Color(177, 111, 113);
 private static final Color LIGHT_PINK = new Color(255, 239, 239);
@@ -76,7 +77,8 @@ private JTextArea notificationArea;
 private JTextArea activityArea;
 private final DateTimeFormatter dateFormatter =
 DateTimeFormatter.ofPattern("MMM dd, yyyy");
-public LibrarySystemmGUI() {
+
+public LibrarysystemmGUI() {
 initializeData();
 setTitle("AcadLib - Library Management System");
 setSize(1366, 768);
@@ -3024,7 +3026,7 @@ UIManager.getSystemLookAndFeelClassName()
 );
 } catch (Exception ignored) {
 }
-LibrarySystemmGUI app = new LibrarySystemmGUI();
+LibrarysystemmGUI app = new LibrarysystemmGUI();
 app.setVisible(true);
 });
 }
